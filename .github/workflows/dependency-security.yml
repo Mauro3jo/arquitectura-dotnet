@@ -1,0 +1,42 @@
+name: Dependency security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dependency-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '9.0.x'
+      - name: Restore and audit NuGet packages
+        run: dotnet restore src/Pacagroup.Ecommerce/Pacagroup.Ecommerce.sln --configfile NuGet.Config -p:NuGetAudit=true -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+      - name: Verify direct and transitive vulnerabilities
+        shell: pwsh
+        run: |
+          $json = dotnet list src/Pacagroup.Ecommerce/Pacagroup.Ecommerce.sln package --vulnerable --include-transitive --format json --config NuGet.Config
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = ($json -join "`n") | ConvertFrom-Json
+          if (@($report.projects).Count -eq 0) { throw 'No projects audited' }
+          $vulnerable = @(
+            foreach ($project in $report.projects) {
+              foreach ($framework in $project.frameworks) {
+                foreach ($package in ($framework.topLevelPackages + $framework.transitivePackages)) {
+                  if ($package.vulnerabilities) { $package }
+                }
+              }
+            }
+          )
+          if ($vulnerable.Count -gt 0) {
+            $vulnerable | ConvertTo-Json -Depth 8
+            throw 'Vulnerable NuGet packages found'
+          }
+          Write-Host "No known vulnerable packages across $(@($report.projects).Count) projects"
+      - run: dotnet build src/Pacagroup.Ecommerce/Pacagroup.Ecommerce.sln --no-restore -c Release
+      # Existing course test is a template only; no database is started.
+      - run: dotnet test src/Pacagroup.Ecommerce/Pacagroup.Ecommerce.sln --no-build --no-restore -c Release
